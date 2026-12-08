@@ -447,7 +447,7 @@
         '';
         evalApp = pkgs.writeShellApplication {
           name = "pi-eval";
-          runtimeInputs = [ pkgs.git pkgs.nodejs ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.bubblewrap ];
+          runtimeInputs = [ pkgs.git pkgs.nodejs ] ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
           text = ''
             set -euo pipefail
             export PI_EVAL_LAUNCHER_IDENTITY=${piHarnessPackage}/share/pi-harness/eval/launcher-identity.json
@@ -464,7 +464,7 @@
         };
         evalSelfTestApp = pkgs.writeShellApplication {
           name = "pi-eval-self-test";
-          runtimeInputs = [ pkgs.bash pkgs.coreutils pkgs.git pkgs.nodejs ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.bubblewrap ];
+          runtimeInputs = [ pkgs.bash pkgs.coreutils pkgs.git pkgs.nodejs ] ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
           text = ''
             set -euo pipefail
             home=$(mktemp -d)
@@ -478,7 +478,7 @@
               TMPDIR="''${TMPDIR:-/tmp}" \
               PATH="$PATH" \
               PI_TEST_SHELL=${lib.getExe pkgs.bash} \
-              ${lib.optionalString pkgs.stdenv.isLinux "PI_EVAL_BWRAP=${lib.getExe pkgs.bubblewrap} \\"}
+              ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "PI_EVAL_BWRAP=${lib.getExe pkgs.bubblewrap} \\"}
               ${lib.getExe pkgs.nodejs} --test --test-concurrency=1 \
                 ${evalTooling}/lib/tests/eval-*.test.js
           '';
@@ -579,7 +579,7 @@
             pkgs.graphviz
             pkgs.xdg-utils
           ]
-          ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.bubblewrap ]
+          ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ]
           ++ lspPackages;
 
           shellHook = ''

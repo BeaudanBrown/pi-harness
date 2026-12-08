@@ -197,7 +197,7 @@ let
   # Reuse the canonical TypeScript build. The standalone eval app keeps its
   # own package, but verification must not compile the same sources twice.
   evalTests = pkgs.runCommand "pi-harness-eval-self-test-check" {
-    nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.git pkgs.nodejs ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.bubblewrap ];
+    nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.git pkgs.nodejs ] ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
   } ''
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
@@ -212,7 +212,7 @@ let
       TMPDIR="$TMPDIR" \
       PATH="$PATH" \
       PI_TEST_SHELL=${lib.getExe pkgs.bash} \
-      ${lib.optionalString pkgs.stdenv.isLinux "PI_EVAL_BWRAP=${lib.getExe pkgs.bubblewrap} \\"}
+      ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "PI_EVAL_BWRAP=${lib.getExe pkgs.bubblewrap} \\"}
       ${lib.getExe pkgs.nodejs} --test --test-concurrency=1 \
         ${testBuild}/build/tests/eval-*.test.js
     touch "$out"

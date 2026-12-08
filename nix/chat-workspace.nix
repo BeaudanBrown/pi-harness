@@ -35,7 +35,7 @@ in {
   };
   config = lib.mkIf cfg.enable {
     assertions = [ {
-      assertion = pkgs.stdenv.isLinux && privatePath cfg.projectDirectory
+      assertion = pkgs.stdenv.hostPlatform.isLinux && privatePath cfg.projectDirectory
         && lib.all (name: builtins.match "[A-Za-z_][A-Za-z0-9_]*" name != null) (builtins.attrNames cfg.commands ++ builtins.attrNames cfg.commandMounts)
         && lib.all (argv: argv != [ ] && lib.hasPrefix "/nix/store/" (builtins.head argv)) (builtins.attrValues cfg.commands)
         && lib.all (mount: privatePath mount.source) (builtins.attrValues cfg.commandMounts);
