@@ -15,7 +15,6 @@ stdenvNoCC.mkDerivation {
         "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
         "strict": true, "skipLibCheck": true, "types": ["node"],
         "typeRoots": ["${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@types"],
-        "baseUrl": ".",
         "paths": {
           "@earendil-works/pi-coding-agent": ["${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"],
           "typebox": ["${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/typebox/build/index.d.mts"],

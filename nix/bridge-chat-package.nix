@@ -12,7 +12,7 @@ in pkgs.runCommand "pi-bridge-chat" { nativeBuildInputs = [ pkgs.typescript ]; }
       "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
       "strict": true, "skipLibCheck": true, "types": ["node"],
       "typeRoots": ["${sdk}/node_modules/@types"],
-      "baseUrl": ".", "paths": {
+      "paths": {
         "@earendil-works/pi-coding-agent": ["${sdk}/dist/index.d.ts"],
         "typebox": ["${sdk}/node_modules/typebox/build/index.d.mts"],
         "typebox/value": ["${sdk}/node_modules/typebox/build/value/index.d.mts"],
