@@ -1,9 +1,77 @@
 # ADR 0002: Managed-session domain and contract boundaries
 
-- **Status:** Accepted
+- **Status:** Historical baseline; conflicting targets superseded by [ADR 0003](0003-matrix-pi-bridge.md) under epic #160
+
+The replacement target keeps native Pi independent of bridge health, one room per
+native file, reversible archive, polls/images/automatic organization and narrow
+approved task-workspace creation. The implementation below remains historical
+and may remain deployed until an explicitly approved migration; it is not the
+new target. #170 removed its source and public commands. References below to
+removed files resolve against baseline `67ceb087805e3e24b6cf13adffc86e5e7f23c928`,
+not a shipped fallback; see [historical diagnostics](../../legacy-managed-history.md).
 - **Date:** 2026-08-31
 - **Issue:** [#38](https://github.com/BeaudanBrown/pi-harness/issues/38)
 - **Epic:** [#37](https://github.com/BeaudanBrown/pi-harness/issues/37)
+
+## Live-workspace target amendment (#103/#104)
+
+The approved target is now pinned in
+[Live-workspace contract v1](https://github.com/BeaudanBrown/pi-harness/blob/67ceb087805e3e24b6cf13adffc86e5e7f23c928/docs/managed-live-workspaces-contract.md), with
+executable syntax/policy fixtures in `live-workspace-contracts.ts`. It supersedes
+conflicting **target** statements below: the target hierarchy adds checkout
+Spaces; titles are mutable and non-authoritative; multiple independent
+conversations share checkout files; new/fork retain the room through generation
+transitions; all model host mutations require per-call approval; lifecycle
+commands/approval are operator-only; close/delete is irreversible retirement
+that stops the exact process and preserves local history. Completed commentary
+is projected silently, with durable explicit notification dispositions.
+
+The body below remains the **baseline implementation record**, not evidence that
+the target is already shipped. In particular the current old adapter can unbind
+on new/fork and the old relay performs bridge-only deletion. Dependent leaves
+must implement the target and its capability gates before claiming acceptance.
+The amendment does not activate the pending #63 V2 migration or restart existing
+Pi processes. The linked contract specifies staged capabilities, unsupported
+downgrades, retirement precedence over synchronized manifests, the separate
+host socket, and the narrow authenticated NAS account protocol.
+
+The operator resolved uncertain initial push-rule writes on 2026-10-01: never
+automatically repeat a potentially applied rule mutation, continue synchronization
+under current client settings, and expose a setup warning. Manual notification
+preferences take precedence over automatic repair. Matrix does not provide
+conditional push-rule writes, so exactly-once initialization is not claimed.
+
+The operator also authorized conditional ancestor cleanup after offline
+retirement: freeze only the originally identified Space IDs and ownership under
+the original closure consent, then automatically retry after reconnection with
+fresh ownership, emptiness and reference checks. This is not authority to discover
+new targets, remove the host Space, or reuse cached eligibility. Account identities
+and complete expected ancestor provenance are part of the frozen cleanup scope.
+
+## Readable archive target amendment (#139, implementation in progress)
+
+The approved archive target is distinct from dormant/stop and irreversible
+leave/forget retirement. It preserves the original Matrix room, history and
+operator membership under host -> Archive -> historical project -> historical
+worktree -> conversation. Historical grouping does not require a surviving
+checkout. Independent host-local archive authority fences attachment, launch,
+input and ordinary discovery; it cannot be rolled back by restoring an older
+runtime projection. Exact preview/confirmation, fresh closure checks, pending
+work blockers and conservative owned/empty/unreferenced ancestor cleanup are
+required. For legacy conversations without recorded process-birth identity, the
+operator-approved alternative is explicit closure attestation plus fresh conflict
+screening. By default unreadable environments block; #144 permits an additional
+explicit archive-only acceptance of disclosed incomplete visibility. Count and an
+opaque observed-set digest bind this uncertainty to fresh consent and durable initial/
+retry receipts. Failed/malformed inspection, known conflicts and unfinished work
+cannot be waived; changed gaps require fresh consent. This is not verified exit and
+changes neither exact-exit checks nor stopping/deletion/ancestor-cleanup authority.
+Reactivation and implicit membership restoration are excluded.
+
+This supersedes the baseline's "no archived state" target, not its deployed
+implementation history. The staged evidence and remaining work are tracked in
+[readable archives](https://github.com/BeaudanBrown/pi-harness/blob/67ceb087805e3e24b6cf13adffc86e5e7f23c928/docs/managed-readable-archives.md); do not infer that the
+public archive workflow is available until that document records completion.
 
 ## Context
 
@@ -69,7 +137,7 @@ sending; lifecycle success depends on accepting the notice locally, not displayi
 it remotely. Conflicting historical projections remain blocked records, isolated
 from later work. Both stores belong to the persistent host backup boundary; an
 older relay that ignores them is not a supported downgrade. Existing adapter wire
-messages remain supported. See [reliability operations](../../managed-matrix-reliability.md)
+messages remain supported. See [reliability operations](https://github.com/BeaudanBrown/pi-harness/blob/67ceb087805e3e24b6cf13adffc86e5e7f23c928/docs/managed-matrix-reliability.md)
 for bounds, evidence, rate-limit behavior and deployment acceptance.
 
 ### Protocol contract
@@ -180,7 +248,7 @@ The `ae957fa` adapter wire subset is the initial supported rolling baseline for
 this update. State schema, wire contract and executable revision are distinct;
 unknown versions remain errors. Later incompatible updates require an explicit
 maintenance/migration decision, never automatic busy-session refresh. See
-[update operations](../../managed-session-updates.md) for retention, migration,
+[update operations](https://github.com/BeaudanBrown/pi-harness/blob/67ceb087805e3e24b6cf13adffc86e5e7f23c928/docs/managed-session-updates.md) for retention, migration,
 crash boundaries and acceptance evidence.
 
 ## Delivery and idle-runtime update amendment (#95)
@@ -200,7 +268,7 @@ refreshes the lifecycle-only coordinator. This is a maintenance cutover for the
 new optional fields: deploy the new relay before new adapters, preserve stores,
 and do not downgrade to strict older readers. The operator has approved a final
 manual tmux ownership migration, not automatic termination of the old server.
-See [input/runtime operations](../../managed-input-runtime-updates.md) for
+See [input/runtime operations](https://github.com/BeaudanBrown/pi-harness/blob/67ceb087805e3e24b6cf13adffc86e5e7f23c928/docs/managed-input-runtime-updates.md) for
 acceptance and crash-boundary evidence.
 
 ## Selective input recovery amendment (#124)
@@ -219,7 +287,7 @@ read-only, never applying a stale approval; completed local cancellation retries
 only its receipt. History
 and newer queued inputs are preserved; historical completion is not inferred.
 Deployment and live recovery remain separately approved operations. See
-[selective recovery operations](../../managed-input-recovery.md).
+[selective recovery operations](https://github.com/BeaudanBrown/pi-harness/blob/67ceb087805e3e24b6cf13adffc86e5e7f23c928/docs/managed-input-recovery.md).
 
 ## Matrix v12 provisioning amendment (#126)
 

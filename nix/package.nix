@@ -4,6 +4,7 @@
   callPackage,
   bash,
   nodejs,
+  direnv,
   piPackage,
   piHarnessResources,
   mattPocockSkillsResources,
@@ -12,7 +13,7 @@
   agentgraphPostgresPackage ? null,
   agentgraphPiResources ? null,
   piLspExtension ? null,
-  managedSessionRelay ? null,
+  matrixBridge ? null,
   fzf ? null,
   tmux ? null,
   d2 ? null,
@@ -95,10 +96,21 @@ else
   ${lspCleanup}
 fi
 ''}
-${fragments.piREnvironment piRPackage piPackage}
+# Development resource paths never opt an experiment in implicitly.
+for experiment_flag in PI_HARNESS_ENABLE_PI_R PI_HARNESS_ENABLE_AGENTGRAPH; do
+  case "\''${!experiment_flag:-0}" in
+    0|1) ;;
+    *) echo "pi-harness: \$experiment_flag must be 0 or 1" >&2; exit 2 ;;
+  esac
+done
+if [[ "\''${PI_HARNESS_ENABLE_PI_R:-0}" == 1 ]]; then
+  ${fragments.piREnvironment piRPackage piPackage}
+fi
 export PI_HARNESS_AGENT_PROFILE="\''${PI_HARNESS_AGENT_PROFILE:-engineering-full}"
-${lib.optionalString (agentgraphPackage != null) ''export AGENTGRAPH_CLI="\''${AGENTGRAPH_CLI:-${agentgraphPackage}/bin/ag}"''}
-${lib.optionalString (agentgraphPostgresPackage != null) ''export AGENTGRAPH_POSTGRES="\''${AGENTGRAPH_POSTGRES:-${agentgraphPostgresPackage}/bin/agentgraph-postgres}"''}
+if [[ "\''${PI_HARNESS_ENABLE_AGENTGRAPH:-0}" == 1 ]]; then
+  ${lib.optionalString (agentgraphPackage != null) ''export AGENTGRAPH_CLI="\''${AGENTGRAPH_CLI:-${agentgraphPackage}/bin/ag}"''}
+  ${lib.optionalString (agentgraphPostgresPackage != null) ''export AGENTGRAPH_POSTGRES="\''${AGENTGRAPH_POSTGRES:-${agentgraphPostgresPackage}/bin/agentgraph-postgres}"''}
+fi
 ${lib.optionalString (fzf != null) ''export PI_HARNESS_FZF="\''${PI_HARNESS_FZF:-${fzf}/bin/fzf}"''}
 ${lib.optionalString (tmux != null) ''export PI_HARNESS_TMUX="\''${PI_HARNESS_TMUX:-${tmux}/bin/tmux}"''}
 ${lib.optionalString (d2 != null) ''export PI_HARNESS_D2="\''${PI_HARNESS_D2:-${d2}/bin/d2}"''}
@@ -115,10 +127,13 @@ case "\''${1-}" in
 esac
 
 resource_args=(
-  --extension "${piRPackage.resourcePaths.extension}"
   ${engineeringResourceArgs}
 )
-${lib.optionalString (agentgraphPiResources != null) ''agentgraph_root="\''${PI_HARNESS_AGENTGRAPH_ROOT:-\''${AGENTGRAPH_PI_RESOURCES:-${agentgraphPiResources}/share/agentgraph-pi}}"
+if [[ "\''${PI_HARNESS_ENABLE_PI_R:-0}" == 1 ]]; then
+  resource_args+=(--extension "${piRPackage.resourcePaths.extension}")
+fi
+${lib.optionalString (agentgraphPiResources != null) ''if [[ "\''${PI_HARNESS_ENABLE_AGENTGRAPH:-0}" == 1 ]]; then
+agentgraph_root="\''${PI_HARNESS_AGENTGRAPH_ROOT:-\''${AGENTGRAPH_PI_RESOURCES:-${agentgraphPiResources}/share/agentgraph-pi}}"
 agentgraph_extensions_dir="\''${PI_HARNESS_AGENTGRAPH_EXTENSIONS_DIR:-\$agentgraph_root/extensions}"
 agentgraph_skills_dir="\''${PI_HARNESS_AGENTGRAPH_SKILLS_DIR:-\$agentgraph_root/skills}"
 agentgraph_prompts_dir="\''${PI_HARNESS_AGENTGRAPH_PROMPTS_DIR:-\$agentgraph_root/prompts}"
@@ -140,11 +155,21 @@ resource_args+=(
   --extension "\$agentgraph_extensions_dir/agentgraph/index.ts"
   --skill "\$agentgraph_skills_dir"
   --prompt-template "\$agentgraph_prompts_dir"
-)''}
+)
+fi''}
 
 exec "${lib.getExe piPackage}" "\''${resource_args[@]}" "\$@"
 EOF
     chmod +x "$out/bin/pi"
+    ${lib.optionalString (matrixBridge != null) ''
+    cat > "$out/bin/pi-session" <<EOF
+#!${bash}/bin/bash
+export PI_BRIDGE_PI="\''${PI_BRIDGE_PI:-$out/bin/pi}"
+export PI_BRIDGE_DIRENV="\''${PI_BRIDGE_DIRENV:-${lib.getExe direnv}}"
+exec ${matrixBridge}/bin/pi-session "\$@"
+EOF
+    chmod +x "$out/bin/pi-session"
+    ''}
 
     cat > "$out/bin/pi-aloop" <<EOF
 #!${bash}/bin/bash
@@ -212,8 +237,7 @@ EOF
     harnessResources = piHarnessResources;
     agentProfiles = profileDocument;
     agentProfileExtension = piHarnessResources.agentProfileExtension;
-    managedSessionExtensions = piHarnessResources.managedSessionExtensions;
-    inherit managedSessionRelay;
+    inherit matrixBridge;
     mattpocockSkills = mattPocockSkillsResources;
     agentgraph = agentgraphPackage;
     agentgraphPostgres = agentgraphPostgresPackage;

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash } from "node:crypto";
 import { matrixDelay } from "../matrix-shared/http.js";
-import { OwnerMatrix, Store, object, validateConfig } from "./transport.js";
+import { OwnerMatrix, Store, object, validateConfig, assistantPolicyFingerprint, serviceStateDirectory } from "./transport.js";
+import { TrustedInvitations } from "./trusted-invites.js";
 import { modelAnswer } from "./socket.js";
 import { transportFailure, type TransportStage } from "./diagnostics.js";
 
@@ -41,14 +41,29 @@ async function main(): Promise<void> {
 	enterStage("identity_validation");
 	if (identity.user_id !== config.ownerUserId || identity.is_guest === true || typeof identity.device_id !== "string" || !identity.device_id) throw Error("Dedicated owner login required");
 	enterStage("database_open");
-	const store = new Store(path.join(process.env.STATE_DIRECTORY!, "requests.sqlite"));
+	const stateDirectory = serviceStateDirectory(process.env.STATE_DIRECTORY!);
+	const store = new Store(path.join(stateDirectory, "requests.sqlite"));
+	let invitationTask: Promise<void> | undefined;
 	try {
 		enterStage("policy_initialization");
 		// Versioned policy also discards pre-TypeScript pending work without replaying history.
-		const fingerprint = createHash("sha256").update("typescript-v1:" + JSON.stringify(config) + token).digest("hex");
+		const fingerprint = assistantPolicyFingerprint(config, token);
 		let fresh = store.get("identity") !== fingerprint || !store.get("cursor");
 		if (fresh) store.resetPolicy();
 		enterStage("running");
+		// Invitation work has its own journal/cursor; failures never occupy model
+		// requests or delay the assistant's sync cursor.
+		if (Object.keys(config.trustedBridgeBots ?? {}).length) invitationTask = (async () => {
+			while (!stop.signal.aborted) {
+				let invitations: TrustedInvitations | undefined;
+				try {
+					invitations = new TrustedInvitations(path.join(stateDirectory, "bridge-invites.sqlite"), matrix.http, config.ownerUserId, config.trustedBridgeBots!);
+					await invitations.run(stop.signal, (status, unavailable) => console.log(JSON.stringify({ event: "bridge_invitations", unavailable, ...status })));
+				} catch { console.log('{"event":"bridge_invitations_unavailable"}'); }
+				finally { invitations?.close(); }
+				if (!stop.signal.aborted) await matrixDelay(5000, stop.signal).catch(() => {});
+			}
+		})();
 		while (!stop.signal.aborted) {
 			try {
 				const batch = await matrix.sync(fresh ? "" : store.get("cursor"), [config.ownerUserId, ...config.remoteOwnerUserIds], store.pending(), stop.signal);
@@ -64,6 +79,6 @@ async function main(): Promise<void> {
 			}
 			await store.step(matrix, (q, workspace) => modelAnswer(config.modelSocket, q, stop.signal, workspace, !!config.filesDirectory), config, Date.now, stop.signal);
 		}
-	} finally { store.close(); }
+	} finally { stop.abort(); await invitationTask; store.close(); }
 }
 void main().catch(error => { console.error(transportFailure(stage, error)); process.exitCode = 1; });

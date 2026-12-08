@@ -6,10 +6,10 @@ let
   filePackage = import ./chat-files-package.nix { inherit pkgs; };
   filesDirectory = "/var/lib/pi-chat-files";
   fileEnvironment = lib.optionalAttrs cfg.files.enable {
-    PI_MANAGED_SESSIONS_IMAGE_NORMALIZER = "${filePackage}/bin/pi-chat-image";
+    PI_CHAT_IMAGE_DECODER = "${filePackage}/bin/pi-chat-image";
   };
   settings = pkgs.writeText "pi-chat-transport.json" (builtins.toJSON ({
-    inherit (cfg) homeserver ownerUserId remoteOwnerUserIds roomIds allJoinedRooms workspaceRoomIds;
+    inherit (cfg) homeserver ownerUserId remoteOwnerUserIds roomIds allJoinedRooms workspaceRoomIds trustedBridgeBots;
     modelSocket = socket;
   } // lib.optionalAttrs cfg.files.enable { inherit filesDirectory; }));
   workspacePolicy = pkgs.writeText "pi-chat-workspace-policy.json" (builtins.toJSON ({
@@ -55,7 +55,7 @@ in {
     matrixTokenFile = lib.mkOption { type = lib.types.str; description = "Runtime file containing only a dedicated owner-login access token. This credential has account-wide authority, including admin rights if the owner has them; never provide an appservice token."; };
     modelUser = lib.mkOption { type = lib.types.strMatching "[a-z_][a-z0-9_-]*"; description = "Existing Unix user whose installed Pi login the worker reuses."; };
     piAgentDirectory = lib.mkOption { type = lib.types.str; description = "Original existing Pi agent directory, containing auth.json and its shared sibling lock. Bound at the same path for Pi-coordinated credential refresh; no resources/settings/models are discovered from it."; };
-    model = lib.mkOption { type = lib.types.strMatching "[a-zA-Z0-9._-]{1,100}"; default = "gpt-5.4"; description = "Explicit Codex model; verify account entitlement during activation. No fallback to another model."; };
+    model = lib.mkOption { type = lib.types.strMatching "[a-zA-Z0-9._-]{1,100}"; default = "gpt-5.6-luna"; description = "Explicit Codex model; verify account entitlement during activation. No fallback to another model."; };
     roomIds = lib.mkOption { type = lib.types.listOf (lib.types.strMatching "![^[:space:]]+"); default = [ ]; description = "Initial test-room allowlist; use new IDs after recreating encrypted mirrors."; };
     workspaceRoomIds = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "![^[:space:]]+"); default = [ ];
@@ -67,11 +67,21 @@ in {
       type = lib.types.attrsOf lib.types.str; default = { };
       description = "Descriptions of host-approved named commands; execution argv belongs to workspaceExecutor.commands, not the model or project files.";
     };
+    trustedBridgeBots = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.strMatching "@[^[:space:]:]+:[^[:space:]]+");
+      default = { };
+      description = "Exact host-ID to bot-MXID map for first invitation acceptance into verified native bridge rooms/Spaces. Independent journal and cursor; never changes notification rules or rejoins departures.";
+    };
     allJoinedRooms = lib.mkOption { type = lib.types.bool; default = false; description = "Explicitly accept commands in all eligible rooms this owner account joins, not just roomIds. Does not grant server-wide access."; };
     remoteOwnerUserIds = lib.mkOption { type = lib.types.listOf (lib.types.strMatching "@[^[:space:]:]+:[^[:space:]]+"); default = [ ]; description = "Exact bridge-controlled puppet MXIDs independently verified to represent this owner. Never derive authority from display names or message metadata."; };
   };
   config = lib.mkIf cfg.enable {
     assertions = [
+      { assertion = builtins.length (builtins.attrNames cfg.trustedBridgeBots) <= 64
+          && lib.all (host: builtins.match "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}" host != null) (builtins.attrNames cfg.trustedBridgeBots)
+          && builtins.length (lib.unique (builtins.attrValues cfg.trustedBridgeBots)) == builtins.length (builtins.attrNames cfg.trustedBridgeBots)
+          && !(builtins.elem cfg.ownerUserId (builtins.attrValues cfg.trustedBridgeBots));
+        message = "Native invitation hosts require at most 64 unique exact bot identities, distinct from the owner."; }
       { assertion = privatePath cfg.matrixTokenFile && privatePath cfg.piAgentDirectory && cfg.piAgentDirectory != "/"; message = "Chat credentials and existing Pi auth directory must be absolute runtime paths, never Nix store paths."; }
       { assertion = lib.hasPrefix "https://" cfg.homeserver; message = "Chat transport requires an HTTPS homeserver origin."; }
       { assertion = cfg.allJoinedRooms || cfg.roomIds != [ ]; message = "Chat assistant requires an explicit test-room allowlist or allJoinedRooms approval."; }

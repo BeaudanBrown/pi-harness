@@ -3,18 +3,16 @@
   lib,
   source,
   piPackage,
+  nativeSessionLock,
+  matrixBridge,
+  bridgePiWrapper,
+  bridgeLocalOnlyWrapper,
+  bridgeModuleReport,
   piHarnessPackage,
   piHarnessResources,
   piRPackage,
   agentgraphPiResources,
-  managedSessionRelay,
-  managedSessionLauncher,
-  managedSessionPiWrapper,
-  managedSessionStatusWrapper,
-  managedSessionCoordinatorPi,
-  managedLspDisabledCoordinatorPi,
   lspDisabledPiWrapper,
-  managedSessionModuleReport,
   mattPocockSkillsResources,
   migrateTkApp,
   playwrightAgentCli,
@@ -23,6 +21,21 @@
   lspPackages,
 }:
 let
+  # Every deterministic component is bounded, including leaked test handles,
+  # Python fixtures, schema validation and source/package checks. Dependency
+  # builds are separate; this deadline begins when the check itself starts.
+  boundedCheck = name: attrs: script: pkgs.runCommand name attrs ''
+    echo "verification: ${name} started (180s deadline)"
+    if ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
+      ${pkgs.bash}/bin/bash -e -o pipefail ${pkgs.writeText "${name}-check.sh" script}; then
+      echo "verification: ${name} passed"
+    else
+      result=$?
+      echo "verification: ${name} failed (exit $result; 124 means deadline exceeded)" >&2
+      exit "$result"
+    fi
+  '';
+  nodeTest = "${pkgs.nodejs}/bin/node --test --test-timeout=60000";
   matrixMarkdown = pkgs.callPackage ./matrix-markdown.nix { };
   prepareSource = ''
     work="$TMPDIR/pi-harness-source"
@@ -31,14 +44,14 @@ let
     cd "$work"
   '';
 
-  sourceContracts = pkgs.runCommand "pi-harness-source-contracts" {
+  sourceContracts = boundedCheck "pi-harness-source-contracts" {
     nativeBuildInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.jq pkgs.nodejs ];
   } ''
     ${prepareSource}
     node scripts/verification/resource-contract.mjs .
-    if grep -R -n -E 'from "node:(child_process|http|https)"|PI_MATRIX|MATRIX_ACCESS_TOKEN|send-keys' \
-      config/agent/extensions/managed-sessions/adapter; then
-      echo "managed-session adapter crossed the relay authority seam" >&2
+    if grep -n -E 'from "node:(child_process|http|https)"|MATRIX_ACCESS_TOKEN|send-keys' \
+      config/agent/extensions/matrix-bridge/adapter.ts; then
+      echo "native adapter crossed the bridge authority seam" >&2
       exit 1
     fi
     if grep -R -n -F 'node:readline' eval/rpc; then
@@ -46,11 +59,15 @@ let
       exit 1
     fi
     test ! -e config/agent/extensions/remote-session
+    test ! -e config/agent/extensions/managed-sessions
+    test ! -e config/agent/skills/managed-host
+    test ! -e config/agent/managed-host-policy.json
+    test ! -e nix/managed-session-relay.nix
     test ! -e bin/pi-matrix-whoami
     touch "$out"
   '';
 
-  schemaContracts = pkgs.runCommand "pi-harness-schema-contracts" {
+  schemaContracts = boundedCheck "pi-harness-schema-contracts" {
     nativeBuildInputs = [ pkgs.check-jsonschema pkgs.coreutils ];
   } ''
     ${prepareSource}
@@ -107,13 +124,14 @@ let
     touch "$out"
   '';
 
-  testBuild = pkgs.runCommand "pi-harness-typescript-test-build" {
+  testBuild = boundedCheck "pi-harness-typescript-test-build" {
     nativeBuildInputs = [ pkgs.coreutils pkgs.typescript ];
   } ''
     ${prepareSource}
     ${typeSetup}
     mkdir -p "$out/build" "$out/source"
     tsc --project tsconfig.test.json --outDir "$out/build"
+    cp ${nativeSessionLock}/lib/session-lock.cjs "$out/build/config/agent/extensions/matrix-bridge/session-lock.cjs"
     cp -R config eval tests bin scripts .aloop.json .pi-types "$out/source/"
   '';
 
@@ -123,7 +141,8 @@ let
     extraInputs ? [ ],
     environment ? "",
     nodeArgs ? "",
-  }: pkgs.runCommand name {
+    commandPrefix ? "",
+  }: boundedCheck name {
     nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.git pkgs.nodejs pkgs.jq pkgs.gnugrep ] ++ extraInputs;
   } ''
     export HOME="$TMPDIR/home"
@@ -140,63 +159,63 @@ let
       exit 1
     fi
     ${environment}
-    node --test ${nodeArgs} "''${test_files[@]}"
+    # Bound leaked handles / unreachable async test barriers as well as tests
+    # that declare their own deadlines. A timeout is a failure, never a pass.
+    ${commandPrefix} ${nodeTest} ${nodeArgs} "''${test_files[@]}"
     touch "$out"
   '';
 
   unitTests = runCompiledTests {
     name = "pi-harness-unit-tests";
-    nodeArgs = "--test-concurrency=2";
+    nodeArgs = "--test-concurrency=4";
+    # Nix sandbox input binds can have rw VFS flags despite immutable ownership.
+    # Give the synthetic snapshot a real private read-only mount; never weaken
+    # the production migrator's kernel check or skip it in the canonical gate.
+    commandPrefix = ''${lib.getExe pkgs.bubblewrap} --bind / / --dev-bind /dev /dev --ro-bind "$PI_BRIDGE_MIGRATION_FIXTURE" "$PI_BRIDGE_MIGRATION_FIXTURE" --'';
+    extraInputs = [ pkgs.python3 pkgs.tmux pkgs.direnv ];
     selector = ''
       find ${testBuild}/build/tests -maxdepth 1 -type f -name '*.test.js' \
         ! -name 'eval-*.test.js' \
         ! -name 'lsp-live.test.js' \
-        ! -name 'managed-session-*.test.js' \
         ! -name 'bridge-chat-*.test.js' | sort
+      find tests -maxdepth 1 -type f -name 'bridge-*.test.mjs' ! -name 'bridge-chat-*' | sort
     '';
     environment = ''
       export PI_HARNESS_JQ=${lib.getExe pkgs.jq}
       export PI_TEST_BASH=${lib.getExe pkgs.bash}
+      export PI_NATIVE_LOCK_ADDON=${nativeSessionLock}/lib/session-lock.node
+      export PI_BRIDGE_TEST_PI=${piPackage}/bin/pi
+      export PI_BRIDGE_TEST_SDK=${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent/dist
+      export PI_BRIDGE_MIGRATION_FIXTURE=${source}/tests/fixtures/matrix-migration
+      export PI_BRIDGE_MIGRATION_MAIN=${matrixBridge}/lib/matrix-bridge/migration-main.js
+      export PI_BRIDGE_MIGRATION_BWRAP=${lib.getExe pkgs.bubblewrap}
+      export PI_BRIDGE_TEST_STORE=${testBuild}/build/config/agent/extensions/matrix-bridge/store.js
+      export PI_BRIDGE_TEST_MAIN=${matrixBridge}/lib/matrix-bridge/main.js
+      export PI_TASK_TEST_HELPER=${matrixBridge}/bin/pi-task-workspace
+      export PI_TASK_TEST_GIT=${lib.getExe pkgs.git}
+      export PI_TASK_TEST_PYTHON=${lib.getExe pkgs.python3}
+      export PI_TASK_TEST_GIT_WAITER=${matrixBridge}/lib/matrix-bridge/task-git.py
+      export PI_TASK_TEST_DIRENV=${lib.getExe pkgs.direnv}
+      export PI_TASK_TEST_ENV=${lib.getExe' pkgs.coreutils "env"}
+      export PI_TASK_TEST_SESSION_MANAGER=${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
+      export PI_TEST_TMUX=${pkgs.tmux}/bin/tmux
+      export PI_TEST_PYTHON=${pkgs.python3}/bin/python3
+      export PI_TEST_DIRENV=${lib.getExe pkgs.direnv}
     '';
   };
 
-  managedSessionTests = runCompiledTests {
-    name = "pi-harness-managed-session-tests";
-    selector = ''find ${testBuild}/build/tests -maxdepth 1 -type f -name 'managed-session-*.test.js' | sort'';
-    extraInputs = [ pkgs.direnv pkgs.tmux pkgs.imagemagick ];
-    nodeArgs = "--test-concurrency=6";
-    environment = ''
-      export PI_HARNESS_JQ=${lib.getExe pkgs.jq}
-      export PI_TEST_SHELL=${lib.getExe pkgs.bash}
-      export PI_MANAGED_ADAPTER_TEST_PI=${piPackage}/bin/pi
-      export PI_MANAGED_ADAPTER_ORDINARY_EXTENSION=${piHarnessResources.managedSessionExtensions.ordinary}
-      export PI_MANAGED_ADAPTER_COORDINATOR_EXTENSION=${piHarnessResources.managedSessionExtensions.coordinator}
-      export PI_MANAGED_ADAPTER_MODEL_POLICY_EXTENSION=${piHarnessResources.managedSessionExtensions.modelPolicy}
-      export PI_MANAGED_SESSIONS_TEST_PEER_UID_HELPER=${managedSessionRelay}/libexec/pi-managed-session-peer-uid
-      export PI_MANAGED_SESSIONS_TEST_RELAY_LOCK_HELPER=${managedSessionRelay}/libexec/pi-managed-session-relay-lock
-      export PI_MANAGED_SESSIONS_TEST_IMAGE_NORMALIZER=${lib.getExe pkgs.imagemagick}
-      export PI_MANAGED_SESSIONS_IMAGE_NORMALIZER=${lib.getExe pkgs.imagemagick}
-      export PI_MANAGED_SESSIONS_TEST_TMUX=${pkgs.tmux}/bin/tmux
-      export PI_MANAGED_TEST_LAUNCHER=${managedSessionLauncher}/bin/tmux_project
-      export PI_MANAGED_SESSIONS_WORKSPACE_ROOTS="{\"projects\":\"$TMPDIR/workspaces\"}"
-      export PI_MANAGED_TEST_COORDINATOR_PI=${managedSessionCoordinatorPi}/bin/pi
-      export PI_MANAGED_TEST_MANAGED_PI=${managedSessionCoordinatorPi}/bin/pi
-      export PI_MANAGED_TEST_DIRENV=${pkgs.direnv}/bin/direnv
-    '';
-  };
-
-  piRIntegration = pkgs.runCommand "pi-harness-pi-r-integration" {
+  piRIntegration = boundedCheck "pi-harness-pi-r-integration" {
     nativeBuildInputs = [ pkgs.git pkgs.nodejs ];
   } ''
     PI_HARNESS_NORMAL_PI=${piHarnessPackage}/bin/pi \
       PI_HARNESS_LOCAL_PI=${piHarnessPackage}/bin/pi-r-local \
-      node --test ${source}/tests/pi-r-integration.test.mjs
+      ${nodeTest} ${source}/tests/pi-r-integration.test.mjs ${source}/tests/experiment-defaults.test.mjs
     touch "$out"
   '';
 
   # Reuse the canonical TypeScript build. The standalone eval app keeps its
   # own package, but verification must not compile the same sources twice.
-  evalTests = pkgs.runCommand "pi-harness-eval-self-test-check" {
+  evalTests = boundedCheck "pi-harness-eval-self-test-check" {
     nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.git pkgs.nodejs ] ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
   } ''
     export HOME="$TMPDIR/home"
@@ -213,12 +232,12 @@ let
       PATH="$PATH" \
       PI_TEST_SHELL=${lib.getExe pkgs.bash} \
       ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "PI_EVAL_BWRAP=${lib.getExe pkgs.bubblewrap} \\"}
-      ${lib.getExe pkgs.nodejs} --test --test-concurrency=1 \
+      ${nodeTest} --test-concurrency=1 \
         ${testBuild}/build/tests/eval-*.test.js
     touch "$out"
   '';
 
-  packageContracts = pkgs.runCommand "pi-harness-package-contracts" {
+  packageContracts = boundedCheck "pi-harness-package-contracts" {
     nativeBuildInputs = [ pkgs.check-jsonschema pkgs.coreutils pkgs.gnugrep pkgs.git pkgs.jq pkgs.nodejs ];
   } ''
     export HOME="$TMPDIR/home"
@@ -228,9 +247,9 @@ let
     for extension in ${lib.concatMapStringsSep " " lib.escapeShellArg piHarnessResources.piResources.extensions}; do
       test -f "$extension" || { echo "missing packaged extension: $extension" >&2; exit 1; }
     done
-    test -f ${piHarnessResources.managedSessionExtensions.ordinary}
-    test -f ${piHarnessResources.managedSessionExtensions.coordinator}
-    test -f ${piHarnessResources.managedSessionExtensions.modelPolicy}
+    test ! -e "$agent_root/extensions/managed-sessions"
+    test ! -e "$agent_root/skills/managed-host"
+    test ! -e "$agent_root/managed-host-policy.json"
     test -d "$agent_root/extensions/node_modules/typebox"
     test -f "$agent_root/migration-skills/migrate-tk-to-github/SKILL.md"
     test ! -e "$agent_root/skills/migrate-tk-to-github"
@@ -245,7 +264,11 @@ let
     test -x ${piHarnessPackage}/bin/pi-r-local
     test ! -e ${piHarnessPackage}/bin/pi-matrix-whoami
     test ! -e ${piHarnessPackage}/bin/pi-managed-session-relay
-    test -x ${managedSessionRelay}/bin/pi-managed-session-relay
+    test ! -e ${piHarnessPackage}/bin/pi-managed-session
+    test -x ${matrixBridge}/bin/pi-bridge-migrate
+    test ! -e ${matrixBridge}/lib/managed-sessions
+    test -x ${matrixBridge}/bin/pi-matrix-bridge
+    test -x ${piHarnessPackage}/bin/pi-session
     test ! -e ${piHarnessPackage}/bin/tk
     test -x ${migrateTkApp}/bin/pi-migrate-tk
 
@@ -292,61 +315,53 @@ let
 
     PI_HARNESS_NORMAL_PI=${piHarnessPackage}/bin/pi \
       PI_HARNESS_LOCAL_PI=${piHarnessPackage}/bin/pi-r-local \
-      PI_HARNESS_MANAGED_PI=${managedSessionCoordinatorPi}/bin/pi \
-      PI_HARNESS_EXPECTED_IMAGE_DECODER=${lib.getExe pkgs.imagemagick} \
+      PI_HARNESS_NATIVE_PI=${bridgePiWrapper}/bin/pi \
+      PI_HARNESS_NATIVE_LOCAL_ONLY_PI=${bridgeLocalOnlyWrapper}/bin/pi-local-only \
       PI_HARNESS_WORKER_EXTENSION=${piHarnessResources}/share/pi-harness/agent/extensions/worker-runner/index.ts \
-      node --test ${source}/tests/engineering-runtime.test.mjs
+      ${nodeTest} ${source}/tests/engineering-runtime.test.mjs
     PI_HARNESS_HEADLESS_PI=${piHarnessPackage}/bin/pi-aloop \
-      node --test ${source}/tests/aloop-headless.test.mjs
+      ${nodeTest} ${source}/tests/aloop-headless.test.mjs
 
     # High-value negative package assertions remain explicit security contracts.
     ! grep -F 'extensions/remote-session/' ${piHarnessPackage}/bin/pi
     ! grep -F 'managed-sessions/adapter/' ${piHarnessPackage}/bin/pi
-    ! grep -F '/run/secrets/pi-managed-session.env' ${managedSessionPiWrapper}/bin/pi
+    ! grep -F 'native-test.env' ${bridgePiWrapper}/bin/pi
     touch "$out"
   '';
 
-  moduleContracts = pkgs.runCommand "pi-harness-module-contracts" {
+  moduleContracts = boundedCheck "pi-harness-module-contracts" {
     nativeBuildInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.jq pkgs.python3 ];
   } ''
     ${prepareSource}
     python3 -m unittest discover -s tests -p test_runtime_pin.py -v
-    jq -e '(.assertions | all) and .relayUserLingers and .servicePathCount == 4
-      and (.hasGeneralEnvironmentFile | not) and (.hasPrivateTmp | not)
-      and (.relayRestartIfChanged | not) and (.relayStopIfChanged | not)
-      and (.rolloutAfter | index("pi-managed-session-relay.service") != null)
-      and (.rolloutScript | contains("rollout blocked"))
-      and .serviceEnvironment.PI_MANAGED_SESSIONS_HOST_ID == "test-host"
-      and (.serviceEnvironment.PI_MATRIX_IGNORED_SENDER_USER_IDS | fromjson) == ["@signalbot:example.com", "@facebookbot:example.com"]' \
-      ${managedSessionModuleReport} >/dev/null
-    test -x ${managedSessionPiWrapper}/bin/pi
-    test -x ${managedSessionStatusWrapper}/bin/pi-managed-session-status
-    test -x ${managedSessionCoordinatorPi}/bin/pi
-    test -x ${managedLspDisabledCoordinatorPi}/bin/pi
-    test -x ${lspDisabledPiWrapper}/bin/pi
-    relay_launch=$(jq -r .execStart ${managedSessionModuleReport})
-    test -x "$relay_launch"
-    grep -F 'unset TMUX TMUX_PANE' "$relay_launch" >/dev/null
-    grep -F 'export TMUX_TMPDIR="$XDG_RUNTIME_DIR"' "$relay_launch" >/dev/null
-
-    # Generated wrappers are shell interfaces. Keep only capability and secret
-    # assertions that cannot be observed without starting a long-lived Pi RPC process.
-    coordinator=$(grep -Eo '/nix/store/[^ ]+-pi-managed-coordinator/bin/pi-managed-coordinator' ${managedSessionCoordinatorPi}/bin/pi | head -1)
-    test -x "$coordinator"
-    for flag in --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-builtin-tools; do
-      grep -F -- "$flag" "$coordinator" >/dev/null
+    jq -e '(.assertions | all) and .userLingers and .disabledHasNoBridge and .legacyOptionAbsent and .legacyOptionRejected
+      and .services == ["pi-matrix-bridge"]
+      and .service.wantedBy == ["default.target"]
+      and .service.after == ["network-online.target"]
+      and .service.unitConfig.ConditionUser == "operator"
+      and (.service | has("partOf") or has("bindsTo") or has("requires") or has("preStop") or has("postStop") | not)
+      and .service.serviceConfig.LoadCredential == ["matrix-token:/run/secrets/native-test.env"]
+      and (.service.serviceConfig | has("EnvironmentFile") | not)
+      and .service.serviceConfig.KillMode == "process"
+      and .service.serviceConfig.NoNewPrivileges == false
+      and .service.serviceConfig.RuntimeDirectoryMode == "0700"
+      and .service.serviceConfig.Restart == "on-failure"
+      and (.nativeScript | contains("pin-runtime.py") | not)
+      and (.pinnedScript | contains("pin-runtime.py"))
+      and (.nativeScript | contains("pi-managed-launch") or contains("native-test.env") | not)' ${bridgeModuleReport} >/dev/null
+    jq -e '(.projectRootAssertions | all) and .relativeProjectRootRejected' ${bridgeModuleReport} >/dev/null
+    project_config=$(jq -r '.projectRootService.serviceConfig.ExecStart | split(" --config ")[1] | split(" --credential-file ")[0]' ${bridgeModuleReport})
+    jq -e '.projectRoot == "/home/operator/projects" and .roots == ["%h/projects", "%h/collab"]' "$project_config" >/dev/null
+    # The host helper is installed even when the remote bridge is disabled.
+    export HOME="$TMPDIR/native-helper-home"
+    export PI_BRIDGE_TMUX_SOCKET="$TMPDIR/native-helper-tmux.sock"
+    mkdir -m 700 "$HOME"
+    for helper in $(jq -r '.helper, .offlineHelper' ${bridgeModuleReport}); do
+      "$helper" list --all | jq -e '. == []' >/dev/null
     done
-    grep -F 'unset PI_HARNESS_LSP_ENABLED PI_HARNESS_LSP_EXTENSION PI_HARNESS_LSP_FALLBACK_PATH' "$coordinator" >/dev/null
-    grep -F 'coordinator_model_args+=(--model "$PI_MANAGED_SESSION_MODEL")' "$coordinator" >/dev/null
-    grep -F 'coordinator_model_args+=(--thinking "$PI_MANAGED_SESSION_THINKING")' "$coordinator" >/dev/null
-    grep -F 'export PI_MANAGED_LOCAL_MODEL_TOOLS=' ${managedSessionCoordinatorPi}/bin/pi >/dev/null
-    grep -F '${pkgs.bash}/bin' ${managedSessionCoordinatorPi}/bin/pi >/dev/null
-    grep -F '${pkgs.which}/bin' ${managedSessionCoordinatorPi}/bin/pi >/dev/null
-    managed_runtime_path=${lib.makeBinPath [ pkgs.bash pkgs.which pkgs.coreutils ]}
-    test "$(${pkgs.coreutils}/bin/env -i PATH="$managed_runtime_path" which bash)" = '${lib.getExe pkgs.bash}'
-    ${pkgs.coreutils}/bin/env -i PATH="$managed_runtime_path" sh -c 'date +%F >/dev/null'
-    grep -F -- '--extension "${piHarnessResources.managedSessionExtensions.modelPolicy}"' ${managedSessionCoordinatorPi}/bin/pi >/dev/null
-    ! grep -F '${piHarnessResources.managedSessionExtensions.modelPolicy}' "$coordinator" >/dev/null
+    test -x ${bridgePiWrapper}/bin/pi
+    test -x ${bridgeLocalOnlyWrapper}/bin/pi-local-only
+    test -x ${lspDisabledPiWrapper}/bin/pi
     ! grep -F '${piLspExtension}/share/pi-lsp-extension/src/index.ts' ${lspDisabledPiWrapper}/bin/pi >/dev/null
     touch "$out"
   '';
@@ -379,7 +394,7 @@ let
       modules = [ { services.pi-harness.bridgeChat.preflight.bridges.signal.credentialFile = lib.mkForce "/nix/store/unsafe-secret"; } ];
     }).config.assertions);
   });
-  bridgePreflightTests = pkgs.runCommand "pi-bridge-chat-preflight-tests" {
+  bridgePreflightTests = boundedCheck "pi-bridge-chat-preflight-tests" {
     nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pyyaml ])) pkgs.jq ];
   } ''
     ${prepareSource}
@@ -432,6 +447,10 @@ let
     filesServices = (bridgeChatModule.extendModules {
       modules = [ { services.pi-harness.bridgeChat.assistant.files.enable = true; } ];
     }).config.systemd.services;
+    nativeInvitations = (bridgeChatModule.extendModules {
+      modules = [ { services.pi-harness.bridgeChat.assistant.trustedBridgeBots.fixture = "@bot:example.com"; } ];
+    }).config.services.pi-harness.bridgeChat.assistant.trustedBridgeBots;
+    legacyAccountOptionAbsent = !(bridgeChatModule.options.services.pi-harness.bridgeChat.assistant ? managedAccountHosts);
     rejectsEmptyScope = !(lib.all (a: a.assertion) (bridgeChatModule.extendModules {
       modules = [ { services.pi-harness.bridgeChat.assistant.roomIds = lib.mkForce [ ]; } ];
     }).config.assertions);
@@ -439,21 +458,27 @@ let
       modules = [ { services.pi-harness.bridgeChat.assistant.piAgentDirectory = lib.mkForce "/nix/store/unsafe"; } ];
     }).config.assertions);
   });
-  bridgeChatTests = pkgs.runCommand "pi-bridge-chat-tests" {
+  bridgeChatTests = boundedCheck "pi-bridge-chat-tests" {
     nativeBuildInputs = [ pkgs.nodejs pkgs.jq ];
   } ''
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
     export NODE_PATH=${piPackage}/lib/node_modules:${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent/node_modules
     export BRIDGE_CHAT_PACKAGE=${import ./bridge-chat-package.nix { inherit pkgs piPackage; }}
+    export PI_CHAT_IMAGE_DECODER=${lib.getExe pkgs.imagemagick}
+    test ! -e "$BRIDGE_CHAT_PACKAGE/lib/managed-sessions"
+    for old in account-store account-worker account-matrix account-notifications account-proof; do
+      test ! -e "$BRIDGE_CHAT_PACKAGE/lib/bridge-chat/$old.js"
+    done
     cp -R ${testBuild}/build "$TMPDIR/chat-tests"
     chmod -R u+w "$TMPDIR/chat-tests"
     mkdir -p "$TMPDIR/chat-tests/node_modules/@earendil-works"
     ln -s ${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent "$TMPDIR/chat-tests/node_modules/@earendil-works/pi-coding-agent"
     ln -s ${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai "$TMPDIR/chat-tests/node_modules/@earendil-works/pi-ai"
     ln -s ${piPackage}/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/typebox "$TMPDIR/chat-tests/node_modules/typebox"
-    node --test --test-concurrency=1 "$TMPDIR"/chat-tests/tests/bridge-chat-*.test.js "$TMPDIR"/chat-tests/tests/bridge-chat-*.test.mjs
+    ${nodeTest} --test-concurrency=4 --test-reporter=tap "$TMPDIR"/chat-tests/tests/bridge-chat-*.test.js "$TMPDIR"/chat-tests/tests/bridge-chat-*.test.mjs
     jq -e '(.assertions | all) and .rejectsEmptyScope and .rejectsStoreSecret
+      and .legacyAccountOptionAbsent and .nativeInvitations == {"fixture":"@bot:example.com"}
       and (.services["pi-chat-model"].serviceConfig | has("LoadCredential") | not)
       and .services["pi-chat-model"].serviceConfig.User == "operator"
       and .services["pi-chat-model"].serviceConfig.DynamicUser == false
@@ -473,6 +498,8 @@ let
       and .filesServices["pi-chat-transport"].serviceConfig.ProtectKernelTunables == false
       and .filesServices["pi-chat-transport"].serviceConfig.ProtectKernelLogs == false
       and (.filesServices["pi-chat-model"].serviceConfig | has("LoadCredential") | not)
+      and (.filesServices["pi-chat-model"].environment.PI_CHAT_IMAGE_DECODER | endswith("/bin/pi-chat-image"))
+      and .filesServices["pi-chat-transport"].environment.PI_CHAT_IMAGE_DECODER == .filesServices["pi-chat-model"].environment.PI_CHAT_IMAGE_DECODER
       and (.services | all(.serviceConfig.ProtectSystem == "strict" and .serviceConfig.StateDirectoryMode == "0700"
         and (.serviceConfig.InaccessiblePaths | index("-/run/postgresql")) != null
         and (.serviceConfig | has("EnvironmentFile") | not)))' ${bridgeChatReport}
@@ -503,7 +530,7 @@ let
       modules = [ { services.pi-harness.bridgeChat.workspaceExecutor.projectDirectory = lib.mkForce "/"; } ];
     }).config.assertions);
   });
-  workspaceTests = pkgs.runCommand "pi-chat-workspace-tests" {
+  workspaceTests = boundedCheck "pi-chat-workspace-tests" {
     nativeBuildInputs = [ pkgs.python3 pkgs.jq ];
   } ''
     cp -R ${../.} source
@@ -534,14 +561,13 @@ let
     schema-contracts = schemaContracts;
     typescript-build = testBuild;
     unit-tests = unitTests;
-    managed-session-tests = managedSessionTests;
     pi-r-integration = piRIntegration;
     eval-self-test = evalTests;
     package-contracts = packageContracts;
     module-contracts = moduleContracts;
   };
 
-  verify = pkgs.runCommand "pi-harness-verify" { } ''
+  verify = boundedCheck "pi-harness-verify" { } ''
     mkdir -p "$out"
     ${lib.concatMapStringsSep "\n" (name: ''ln -s ${deterministicChecks.${name}} "$out/${name}"'') (builtins.attrNames deterministicChecks)}
     printf '%s\n' ${lib.concatMapStringsSep " " lib.escapeShellArg (builtins.attrNames deterministicChecks)} > "$out/checks"
@@ -574,7 +600,7 @@ let
       done
       PI_LSP_EXTENSION=${piLspExtension}/share/pi-lsp-extension \
         PI_LSP_EXTENSION_SOURCE=${piLspExtension}/share/pi-lsp-extension/src \
-        node --test ${testBuild}/build/tests/lsp-live.test.js
+        timeout --kill-after=5s 180s ${nodeTest} ${testBuild}/build/tests/lsp-live.test.js
     '';
   };
   verifyFilesLiveApp = pkgs.writeShellApplication {

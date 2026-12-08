@@ -2,13 +2,64 @@
 
 Thin shared configuration for the Pi coding agent.
 
-This repository is intentionally small. It does not implement a general
-workstream manager, tmux switcher, TUI, or arbitrary context attachment model.
-It does provide the narrowly scoped managed-session host relay defined by ADR
-0002: a deterministic Matrix/IPC registry for host-owned Pi conversations. Pi
-still provides the interactive agent UI, session storage, branching,
-compaction, tools, extensions, skills, prompt templates, and themes. Session
-layout remains external and uses regular tmux through fixed host-owned actions.
+Native Pi owns history, execution and navigation; tmux owns window presentation.
+The optional Matrix bridge owns routing, durable delivery and background room
+organization, not local launch permission. Local Pi works without the bridge,
+Matrix, NAS, or Git. See [ADR 0003](docs/architecture/decisions/0003-matrix-pi-bridge.md).
+
+**Upgrade candidate:** the [unpatched Pi 1.5.2 handoff](docs/pi-upstream-upgrade.md)
+tracks current verification and publication. Publication/pinning and live activation
+remain separate approvals. Earlier [release](docs/matrix-pi-release.md),
+[acceptance](docs/matrix-pi-bridge-evidence.md), [removal](docs/matrix-pi-removal.md)
+and [migration](docs/matrix-pi-migration.md) records describe the previous
+patch-backed generation; they are not instructions to repeat migration. No legacy
+conversation runtime or automatic live conversion is packaged.
+
+## Patch-free native bridge interactions
+
+The Pi 1.5.2 upgrade replaces the earlier patch-backed interaction contract.
+See [the approved design and verification](docs/pi-upstream-upgrade.md). Pi source
+is unmodified; the optional bridge uses public extension interfaces. Publication
+and live activation are separate from source verification.
+
+The room interface retains `!help`, `!status`, `!abort`,
+`!model [FILTER|provider/model]`, `!thinking [LEVEL]` and `!compact [INSTRUCTIONS]`.
+Configuration controls fail fast when busy; submitted operations may complete
+regardless of later disconnect/abort and are never automatically retried.
+The joined operator can send a fresh standalone `!open` to request that this room’s existing saved session open in tmux. No arguments, prompt, retry, or remote stop. Wait for connection before sending instructions. Chat is
+literal attributed custom-message content, batched in arrival order when Pi is
+fully idle; slash commands and template/skill expansion remain terminal-only.
+Local steering remains native. Abort/disconnect holds pending remote input
+without replay or a release interface. Offline input is rejected; a reconnect
+first establishes a fresh Matrix sync boundary without delivering the backlog.
+If a room timeline is incomplete, the bridge skips that interval and queues one
+notice in that room asking participants to resend. Other rooms and previously
+queued chat are unaffected. There is no history backfill or manual reset.
+
+`ask_user` publishes Matrix choice polls or replyable notices without gating
+other input. First eligible answer wins; unanswered polls remain answerable as
+the conversation moves on. Reply directly to a notice to associate an answer;
+ordinary text remains independent chat. Late answers include the original
+question. Offline votes do not consume the poll. Questions are not approvals.
+Current joined, non-ignored room members can collaborate. JPEG/PNG/WebP input retains original
+bytes and captions through authenticated media fetch and private chunked IPC;
+unsupported media/models are explained rather than silently dropping the image
+or switching models. See the [upgrade evidence](docs/pi-upstream-upgrade.md)
+for tested boundaries and outstanding release work.
+
+The configured operator can send `!archive` / `!restore`; native humans can use
+`/bridge-archive` / `/bridge-restore` with UI confirmation. Archive hides the
+default picker entry, but does not affect execution, input or authorization. Original
+history, membership and worktrees stay intact; grouping moves to a host Archive
+Space asynchronously. Rooms may still appear in All Rooms. Check `!status` after
+organization changes; archived rooms can still instruct connected Pi.
+Held messages and uncertain operations never replay. There is no model archive tool.
+
+The `matrix-bridge` package includes the one-shot `pi-bridge-migrate` offline
+inventory/export/import/check command. It requires independent read-only snapshots
+and a distinct destination; it never stops services or migrates on startup.
+See the [migration runbook](docs/matrix-pi-migration.md). Production quiescence,
+activation and any post-start receipt reconciliation require separate approval.
 
 ## What This Flake Provides
 
@@ -16,7 +67,7 @@ layout remains external and uses regular tmux through fixed host-owned actions.
 - a Nix package named `pi-harness`
 - a Nix resource package named `pi-harness-resources`
 - a NixOS module named `nixosModules.pi-harness`
-- a packaged `pi-managed-session-relay` host-runtime executable
+- an optional `matrix-bridge` package: `pi-matrix-bridge`, relay-independent `pi-session`, narrow approved task helper, and offline `pi-bridge-migrate`
 - an opt-in [read-only bridge preflight](docs/bridge-chat-preflight.md) NixOS service
 - a separately isolated [stateless `!pi` chat assistant](docs/bridge-chat-assistant.md), sharing Matrix infrastructure and the existing Pi login, with web-search-only SDK sessions; disabled by default and awaiting per-bridge live acceptance
 - shared Pi resources under `config/agent/`
@@ -41,9 +92,9 @@ layout remains external and uses regular tmux through fixed host-owned actions.
 
 The packaged `pi-harness` binary wraps upstream `pi` and passes explicit local
 resource paths from the Nix store with `--extension`, `--skill`,
-`--prompt-template`, and `--theme`. It also loads the packaged pi-r extension in
-its inactive state: ordinary sessions gain only `/r`, with no R tools, skill,
-or prompt guidance until the user activates a workbench. It does not depend on
+`--prompt-template`, and `--theme`. Pi-R and AgentGraph resources are disabled
+by default: ordinary sessions have neither experimental commands nor tools,
+skills or prompts. Their packages remain available for deliberate opt-in. It does not depend on
 mutable `pi install` state or on copying generated settings into `~/.pi/agent`.
 
 Harness-owned resources are packaged separately as `pi-harness-resources` and
@@ -61,33 +112,22 @@ shadowing only the packaged AgentGraph runtime and resources for that process.
 
 ## Agent capability profiles
 
-`config/agent/profiles.json` is the declarative source of truth for the seven
-agent personas: `engineering-full`, `aloop-implementation`, `aloop-patch`,
-`review-worker`, `diagnostic-worker`, `managed-coordinator`, and `pi-local`.
-It declares extensions, skills, prompt and theme resources, context-file and
-builtin-tool access, and either an exact tool allowlist or the ordinary
-extension-default surface. The `managed-project` launch variant derives from
-`engineering-full` and removes only local interaction, pi-r, and AgentGraph
-capabilities.
+`config/agent/profiles.json` is the declarative source of truth for six personas:
+`engineering-full`, `aloop-implementation`, `aloop-patch`, `review-worker`,
+`diagnostic-worker`, and `pi-local`. It declares resources, context/builtin-tool
+access and exact allowlists or the ordinary extension-default surface. Nix
+launchers and SDK workers consume the same registry. Removed coordinator/project
+personas are errors, not fallback profiles.
 
-Nix launchers consume the packaged registry rather than maintaining independent
-extension lists. SDK review and diagnostic sessions resolve their prompts and
-tool surfaces from the same registry. Narrow personas use explicit allowlists.
-Both ordinary and managed project engineering sessions retain project
-extension, skill, and prompt resources. Managed launchers disable ambient user
-resource discovery, then explicitly add conventional resources from the trusted
-project while filtering the declared local-interaction, Pi-R, and AgentGraph
-extension names. The managed
-coordinator instead disables every discovered resource, context file, and
-built-in tool before loading its lifecycle-only profile.
-Implementation and patch profiles admit project-owned worker extensions and tools
-only through the registry's `aloop-opt-in` policy; `.aloop.json` supplies that
-explicit opt-in when the worker launcher consumes the policy.
+Ordinary engineering sessions retain Pi's project resource discovery and trust
+policy. Implementation/patch workers admit project extensions only through the
+registry's explicit `aloop-opt-in` policy in `.aloop.json`.
 
-Capabilities tied to live state are not ambient. `remote_checkpoint` is active
-only while a connected ordinary adapter has unfinished Matrix input, and aloop's
-supervisor tools are active only from `/aloop` startup until that supervisor
-turn settles. The managed coordinator exposes only its typed lifecycle tools.
+Live capabilities are not ambient. `ask_user` requires a connected interactive
+Matrix session; offline/local questions use ordinary assistant text.
+`create_task_workspace` and `create_project` require a separate human decision
+for each frozen intent. Aloop retains its own supervisor checkpoint workflow;
+there is no bridge checkpoint delegate or managed host-control catalogue.
 
 ## Lean local Pi with pi-r
 
@@ -181,144 +221,111 @@ takes effect without requiring the desktop user to log out and back in. This
 option does not configure the parent of Pi's native per-project session tree;
 use a filesystem mount when that complete tree must live elsewhere.
 
-## Managed-session relay foundation
+## Optional native Matrix bridge
 
-The separate `managed-session-relay` package exposes
-`pi-managed-session-relay`. The default harness package intentionally does not
-expose it while managed sessions are disabled. The relay owns a private bounded NDJSON Unix socket,
-strict adapter attachment authorization, atomically replaced host-local
-registry state, synchronized logical manifest access, restart reconciliation,
-a bounded private content-addressed image spool, and the relay-only Matrix HTTPS and authenticated media client. Matrix credentials remain private
-fields of that process and are never accepted by or emitted over IPC.
-
-The executable requires `PI_MANAGED_SESSIONS_RUNTIME_DIR`,
-`PI_MANAGED_SESSIONS_STATE_DIR`, `PI_MANAGED_SESSIONS_MANIFEST_DIR`,
-`PI_MANAGED_SESSIONS_HOST_ID`, and the
-existing `PI_MATRIX_*` identity/credential variables. Packaging the executable does not enable it. The NixOS module's atomic
-`managedSessions.enable` switch installs only the ordinary adapter into the
-interactive Pi wrapper, starts one lingered systemd user relay for the selected
-Unix user, and strictly parses the SOPS Matrix token file for the relay without
-sourcing arbitrary environment assignments. `managedSessions.stateDirectory`
-defaults to `%h/.local/state/pi-managed-sessions/relay`: registry, activity and
-media state survive reboot there; only the socket and sync-health observation
-live under `XDG_RUNTIME_DIR`. First startup atomically copies existing legacy
-runtime state under the host lock without merging or deleting the old store.
-The coordinator uses a separate raw-Pi profile and never inherits
-`PI_MATRIX_*` credentials.
-
-The resource package also exposes separate ordinary and coordinator adapter
-entry points through `passthru.managedSessionExtensions`. They speak only the
-private relay protocol, persist binding/delivery provenance in Pi session
-history, and preserve Pi's normal prompt-template, skill, and extension-command
-expansion. They are deliberately absent from default settings and the default
-Pi wrapper; an enabled managed-session host must select exactly one profile.
-The ordinary profile provides `/remote on <concept>`, `/remote status`, and
-`/remote delete --confirm`; there is no `/remote off` operation and no ordinary
-host-wide lifecycle tool surface. `/remote on` promotes a persisted, idle
-ordinary Pi session: the relay resolves its canonical cwd through the host
-launcher, provisions the private Matrix hierarchy and durable binding, then the
-adapter shuts down gracefully and the relay adopts the same session file into a
-managed tmux window. Provisioning failure leaves the ordinary process running;
-pre-binding transcript history remains available to Pi but is not projected to
-Matrix. Managed relaunches receive their private socket and one-time attachment
-nonce from the host-owned launcher.
-
-After binding, adapters classify persisted Pi branch entries and offer only
-terminal-origin text turns and final assistant answers. Matrix-origin users are
-mapped to their existing Matrix events rather than echoed; their relay-verified
-sender MXIDs are persisted and included in ordinary model-visible attribution; leading-slash commands retain native Pi dispatch. The relay records
-each offer before sending deterministic, sanitized Markdown chunks with stable
-Matrix transaction IDs; reconnect and restart retry the same transactions.
-Thinking, tool activity, compaction/internal entries, pre-binding history, and
-oversized or excessive backfills are excluded or fail closed with diagnostics.
-
-An enabled host requires explicit Matrix identity, host identity, named
-workspace roots, a strict host launcher package, and a credential file that
-contains only `PI_MATRIX_ACCESS_TOKEN`:
+Enable only after the separately approved release/cutover procedure:
 
 ```nix
-services.pi-harness.managedSessions = {
+services.pi-harness.matrixBridge = {
   enable = true;
   user = "operator";
-  environmentFile = config.sops.templates."pi-managed-session.env".path;
+  environmentFile = config.sops.templates."pi-matrix-token.env".path;
   homeserver = "https://matrix.example.com";
   botUserId = "@pi-host:example.com";
   operatorUserId = "@operator:example.com";
-  ignoredSenderUserIds = [ "@signalbot:example.com" "@facebookbot:example.com" ];
+  ignoredSenderUserIds = [ "@signalbot:example.com" ];
   hostId = "workstation";
-  workspaceRoots.projects = "/home/operator/documents/projects";
-  launcherPackage = pkgs.tmux_project;
+  roots = [ "/home/operator/documents/projects" ];
+  # Optional host-owned native-window launcher; never the old managed protocol.
+  windowLauncher = pkgs.tmux_project;
 };
 ```
 
-The relay atomically creates the private neutral coordinator workspace and Pi
-session before creating the host Space and coordinator room. Authorized room
-text is persisted before the trusted `tmux_project managed
-coordinator-ensure` hook recreates `default/coordinator`. The coordinator
-session and binding survive restart; an inaccessible coordinator room is
-replaced against that same session and host Space.
+The daemon receives the credential as a file containing only
+`PI_MATRIX_ACCESS_TOKEN`, parsed as data, never sourced or exported to Pi/tmux/Git.
+Its single ledger defaults to `%h/.local/state/pi-matrix-bridge/bridge.sqlite`;
+private IPC defaults to `%t/pi-matrix-bridge/bridge.sock`. No coordinator, launch
+reservation, automatic runtime refresh or general account/repair API exists.
+Recognizable old state fails before credential/HTTP access; use the offline
+migration tool with a distinct destination instead of repointing a live store.
 
-The coordinator-only profile exposes typed workspace, local-project creation,
-and conversation list/status/start/resume/stop/delete tools, plus explicit project-room reconciliation preview/apply and obsolete-Space cleanup tools. Project creation
-accepts only a configured root, safe absent immediate-child name, and immutable
-concept. The trusted launcher creates no
-scaffold or remote: it initializes local Git on `main`, records a durable retry
-identity, and preserves partial repositories for explicit retry. Stable private
-Matrix aliases and durable provisioning phases prevent uncertain retries from
-duplicating project Spaces or rooms. Starting a
-project conversation accepts only a named root, immediate-child workspace, safe
-relative cwd, and immutable concept. A harness-owned authority wrapper enriches the configured tmux launcher’s canonical workspace result and resolves Git common-directory
-identity so a main checkout and its linked worktrees share one deterministic private
-project Space on that host while retaining distinct checkout room names; non-Git
-workspaces use a stable immediate-child fallback. New project Space aliases include
-the stable host ID as well as the project key, so synchronized same-named workspaces
-on different hosts do not collide across bot accounts. Existing Space bindings and
-checkpointed provisioning IDs are preserved; see [shared-workspace recovery](docs/managed-matrix-sessions.md#shared-workspaces-across-hosts). Existing compatibility rooms remain untouched on startup, which reports only an aggregate pending count. The coordinator can preview a bounded host-resolved plan, explicitly apply its stable reconciliation key without replacing rooms or sessions, and separately confirm cleanup of obsolete Spaces. Cleanup refuses referenced, non-empty, inaccessible, or foreign Spaces and removes the operator only from verified obsolete empty Spaces before the bot leaves. The relay resolves placement
-through the fixed launcher, durably creates the Pi session and binding boundary
-before Matrix rooms, and launches the ordinary adapter through the trusted
-`direnv exec`/Pi dispatch. No objective or orientation is lifecycle metadata:
-the first Matrix text is the first task. New-project results include a bounded
-Element X-compatible room link. Managed Pi uses run-scoped project approval and
-never persists trust for unrelated interactive launches. Project room text routes directly
-without host addressing; dormant input resumes the same persisted session.
-Stop terminates only the exact managed window, while confirmed bridge deletion
-leaves the Pi session, process/window, workspace, and project files intact. The relay pins managed tmux operations to `XDG_RUNTIME_DIR`, matching the existing interactive `tmux_project` server. Marked live conversation windows appear as additional candidates in that same launcher and switch the requesting client to the existing Pi process; selection never creates or resumes work, and dormant conversations remain lifecycle-only. A confirmation-gated host operation previews and removes only marked windows from the obsolete `/tmp` tmux socket during the one-time deployment cutover.
+Ordinary interactive Pi enrolls asynchronously after native history exists in configured roots. Empty sessions do not get rooms. Headless,
+worker and private sessions stay private. `pi-local-only` retains engineering
+resources without bridge enrollment; it is distinct from the lean model-specific
+`pi-local` / `pi-r-local` profile. The bridge does not lock Pi histories or promise
+single-writer ownership. Its local helper rejects missing/corrupt saved histories;
+direct native Pi navigation retains upstream behaviour.
 
-Managed room controls retain Pi's established control semantics while using
-host-owned room routing: ordinary text is an idle prompt or steering input for the active run; typed help, status, authenticated scoped model selection, thinking selection, measured compaction, stop, abort, and steer operations never become model prompts. Status combines a typed live adapter snapshot with relay-authoritative conversation, generation, saved/requested model and thinking, queue, checkpoint, connection, redacted launch-failure, and reconciliation state; it explicitly flags a runtime/requested-model mismatch without exposing paths, credentials, prompts, arguments, output, or reasoning. Only live agent activity starts Matrix typing; control handling and slash-command dispatch do not. Durable per-room inboxes and frozen notice delivery isolate rate-limit failures from other rooms and generation completion; see [Matrix reliability](docs/managed-matrix-reliability.md). State-changing controls reject busy runs, model catalogues narrow through bounded polls, and `!new --confirm` creates a fresh generation while preserving the room and prior Pi session files. Valid replies to bot events use their unquoted fallback text. Dormant steer/abort never wake Pi and receive one stable notice; an abort
-queued during wake cancels that wake input. The `remote_checkpoint` tool emits
-one durable structured question, blocker, or issue-completion boundary to Matrix
-and records the rendered checkpoint visibly in Pi's persisted chat history,
-then hard-aborts the run until a new currently joined participant reply. Declared question options become
-single-select polls with durable opaque answer mappings and deterministic room-mention notification requests; the first valid vote or
-an ordinary text fallback atomically retires the poll and resumes exactly once.
-Authorized unencrypted Element X JPEG, PNG, and WebP events pass original downloaded bytes to the model without harness inbound size caps, declared-size comparisons, dimension checks, or normalization. Matrix, model and available machine resources impose their own limits. Authenticated downloads, durable spooling and digest-verified bounded IPC chunks remain; outbound artifact restrictions are unchanged. Captions and images enter Pi as one ordered user turn; captionless images use a neutral prompt. Models without image input support reject the whole delivery with a Matrix notice and cleanup, without a silent model switch or caption-only fallback. A connected ordinary adapter also activates `remote_artifact_export`, which validates one workspace-relative regular file before streaming digest-verified bounded chunks to the relay. The relay durably reserves and uploads bounded images, audio, or generic files and sends one stable Matrix media event without exposing contents or host paths in activity. Accepted input and media, persisted
-unfinished work, checkpoint/final projection, launch failure, explicit
-cancellation, generation transition, and restart recovery all reuse stable identities so retries do
-not lose or duplicate participant turns. Generation changes durably create the new session and binding boundary before activation, invalidate the old attachment, carry forward selected model/thinking and placement metadata, and leave historical generations terminal-only.
+The host's `pi-session` CLI exposes `list`, `status` and `open` (use `--help` for
+exact options). The native file/header is authoritative. The optional ledger
+adds presentation metadata only; a dead socket or absent NAS cannot prevent
+local open. The downstream picker passes the expected native ID, preserves
+literal argv and focuses only its requesting client. Resuming reuses the file
+and room; genuine native new/fork creates a new identity; `/tree` remains native.
+Do not treat tmux hints or a successful open reply as execution completion.
 
-## Managed Matrix operations
+Persisted local user text, completed assistant commentary and final output are
+projected with frozen transaction IDs. Remote input retains verified sender
+provenance in custom-message details and visible attribution, without echoing its
+Matrix event. Historical patched metadata remains readable. Thinking, tools, internal entries and pre-enrollment history stay
+private. Interrupted input is held and explained, never automatically rerun.
+Setup failures do not block local Pi or independent rooms.
 
-The legacy per-Pi `remote-session` bridge and `services.pi-harness.remoteSession`
-option are not loaded or exposed. Legacy rooms, bindings, and sidecar state are
-not imported. Enabled hosts use only the relay-owned managed-session path above.
-Compatible updates keep tmux and Pi processes alive while a guarded user-unit
-rollout replaces the relay. Hosts must provide `managedSessions.updateGuard`;
-a missing or failed guard leaves the old relay running and reports a blocked
-rollout. See [restart-safe updates](docs/managed-session-updates.md) for the
-initial ownership migration, runtime retention and compatibility policy.
-[Input recovery and runtime updates](docs/managed-input-runtime-updates.md)
-define durable stop/reset cancellation, held ambiguous historical input, and
-automatic idle-only refresh of changed managed project launchers.
+For a split task, `create_task_workspace` accepts only `branch`, `base_ref`,
+`title` and `handoff_summary`. A separate native-human decision or operator-only
+poll approves that frozen intent. The child receives the visible summary only,
+not private source history or uncommitted changes, and remains idle until fresh
+human input. Failed/lost replies do not prove cancellation: preserve partial
+resources and retry only the exact approved intent.
 
-See [`docs/managed-matrix-sessions.md`](docs/managed-matrix-sessions.md) for the
-operator runbook, health checks, token rotation, restart recovery, controls,
-transcript policy, troubleshooting, and deferred scope.
+For a new standalone repository, `create_project` accepts only `name`,
+`description` and `handoff_summary`. It uses the current bridge host's configured
+`matrixBridge.projectRoot` destination, independently of its enrollment `roots`, and works
+from a registered conversation even when its source directory is not Git.
+Set `services.pi-harness.matrixBridge.projectRoot` to an absolute canonical path
+within an enrollment root (for example `/home/operator/documents/projects`).
+When omitted, a sole enrollment root is used; multiple roots remain ambiguous
+and creation is refused. Existing enrollment locations are not narrowed.
+Independent local-human or configured Matrix-operator approval shows the exact
+host, destination, README, initial `main` commit and saved native history.
+The repository-local author is `Pi Project <pi-project@localhost>`; global Git
+configuration is unchanged. Creation runs without inherited templates/hooks,
+signing, dependency installation, remotes or pushes.
+
+The result is a repository, saved **idle** native session and asynchronous Matrix
+room/Space setup. It does **not** launch Pi, a terminal, tmux or a model turn.
+Open it later through the normal local picker. Only the explicit handoff is
+copied. Existing/foreign paths are never adopted, overwritten or removed. Exact
+approved retries reuse owned resources; uncertain unpublished staging is retained
+for inspection, not automatically cleaned up. These are workflow approvals, not
+sandboxing against an unrestricted same-UID shell. See the
+[fresh-project contract and evidence](docs/create-project.md).
+
+Pi/tmux/bridge lifetimes are independent. Running native/task launchers retain
+their required closures; upgrades never replace busy or idle Pi automatically.
+Old installed closures/backups remain possible separately approved **pre-start**
+rollback artifacts, not a shipped legacy fallback. See the
+[historical diagnostic index](docs/legacy-managed-history.md) for unresolved old
+incidents, not current operating commands.
 
 ## AgentGraph Mode
 
-The AgentGraph extension is sourced from the `agentgraph` flake input and wired
-into the packaged Pi wrapper. It exposes `/ag on`, `/ag off`, `/ag status`,
+The AgentGraph extension is sourced from the `agentgraph` flake input and is
+**disabled by default**, as is Pi-R in ordinary engineering sessions. On NixOS,
+explicitly set `services.pi-harness.experiments.agentgraph.enable = true` or
+`services.pi-harness.experiments.piR.enable = true`. The module's settings win
+over inherited environment switches. Disabled AgentGraph does not source its
+optional credential environment file.
+
+For the standalone package, opt in with `PI_HARNESS_ENABLE_AGENTGRAPH=1` or
+`PI_HARNESS_ENABLE_PI_R=1`; only `0` and `1` are valid. Development resource-path
+overrides alone never enable either experiment. Worker profiles remain
+experiment-free even when ordinary launches opt in. Dedicated
+`pi-r-local` remains unchanged; it is not the local-only engineering launcher.
+These switches govern harness-provided resources, not a sandbox preventing a
+user from explicitly loading their own extension through Pi discovery or `-e`.
+
+When enabled, AgentGraph exposes `/ag on`, `/ag off`, `/ag status`,
 `/ag init`, and `/ag db`.
 
 `/ag on` switches the current Pi session into graph mode: direct `edit`,
@@ -336,6 +343,7 @@ extension iteration, a launcher can set these environment variables before
 executing the normal `pi` wrapper:
 
 ```bash
+export PI_HARNESS_ENABLE_AGENTGRAPH=1
 export AG_DEV_ROOT="$PWD"
 export AGENTGRAPH_CLI="agentgraph-dev-ag"
 export AGENTGRAPH_POSTGRES="agentgraph-dev-postgres"
@@ -404,7 +412,7 @@ project PATH: shell, Git/GitHub tools, core file/text utilities, ripgrep, flock,
 and Nix. Aloop checks required executable availability before consuming a worker
 launch and records only bounded private executable-resolution evidence. Python,
 compilers, and project dependencies still belong to the repository environment.
-The lean local and coordinator launchers do not explicitly inject this baseline.
+The lean local launcher does not explicitly inject this baseline.
 
 ## Cursor in tmux
 
@@ -655,7 +663,7 @@ nix run .#verify
 ```
 
 The gate is also exported through `nix flake check`, with independently cached
-schema, type, unit, package, module, managed-session, Pi-R, and evaluation
+schema, type, unit, package, module, native bridge, Pi-R, and evaluation
 checks. See [`docs/verification.md`](docs/verification.md) for focused commands,
 test classification, and maintenance guidance.
 
@@ -692,8 +700,8 @@ Use Pi's built-in session commands for conversation state:
   or tree-sitter when semantic setup is unavailable.
 - Project-local language servers shadow harness fallbacks because the NixOS
   wrapper appends fallback LSP packages after the caller's existing `PATH`.
-  The same ordering is preserved for managed project launches and inherited by
-  full aloop implementation workers. Coordinator, review, and diagnostic
+  The same ordering is preserved for native launches and inherited by
+  full aloop implementation workers. Review and diagnostic
   profiles have no LSP extension or process-execution tool surface; `pi-local`
   additionally strips inherited fallback entries from `PATH`. Dependencies,
   SDKs, generated files, and project configs remain owned by the repository

@@ -1,14 +1,16 @@
+import { trustedBridgeBots, type TrustedBridgeBots } from "./trusted-invites.js";
 import { createHash } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { MatrixHttp, MatrixError } from "../matrix-shared/http.js";
 import { fileRefs, type FileRef, type ChatReply } from "./file-types.js";
 import { readStagedFile, removeFiles } from "./file-store.js";
-import { inspectArtifactBytes } from "../managed-sessions/adapter/artifact-export.js";
+import { inspectFileBytes } from "./file-validation.js";
 
 import { MAX_QUESTION, MAX_ANSWER, MAX_AGE_MS, MAX_PENDING, MAX_RECORDS } from "./limits.js";
 export { MAX_QUESTION, MAX_ANSWER, MAX_AGE_MS, MAX_PENDING, MAX_RECORDS };
 export const FAILURE = "I couldn't complete that request. Please send a new !pi command to try again.";
-export type ChatConfig = { homeserver: string; ownerUserId: string; remoteOwnerUserIds: string[]; roomIds: string[]; allJoinedRooms: boolean; modelSocket: string; workspaceRoomIds?: string[]; filesDirectory?: string };
+export type ChatConfig = { homeserver: string; ownerUserId: string; remoteOwnerUserIds: string[]; roomIds: string[]; allJoinedRooms: boolean; modelSocket: string; workspaceRoomIds?: string[]; filesDirectory?: string; trustedBridgeBots?: TrustedBridgeBots };
 export function object(value: unknown): Record<string, unknown> {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Invalid object");
 	return value as Record<string, unknown>;
@@ -22,7 +24,17 @@ export function validateConfig(value: unknown): ChatConfig {
 		(!c.allJoinedRooms && !c.roomIds.length) || typeof c.modelSocket !== "string" || !c.modelSocket.startsWith("/")) throw Error("Invalid chat configuration");
 	if (c.workspaceRoomIds !== undefined && (!Array.isArray(c.workspaceRoomIds) || c.workspaceRoomIds.length > 256 || !c.workspaceRoomIds.every(r => typeof r === "string" && r.startsWith("!") && (c.allJoinedRooms || (c.roomIds as string[]).includes(r))))) throw Error("Invalid workspace room scope");
 	if (c.filesDirectory !== undefined && (typeof c.filesDirectory !== "string" || !c.filesDirectory.startsWith("/") || c.filesDirectory === "/" || c.filesDirectory.includes("\0"))) throw Error("Invalid file staging policy");
+	if (Object.hasOwn(c, "managedAccountHosts")) throw Error("Legacy managed account configuration is unsupported; use trustedBridgeBots only after approved offline cutover");
+	if (c.trustedBridgeBots !== undefined) {
+		c.trustedBridgeBots = trustedBridgeBots(c.trustedBridgeBots);
+		if (Object.values(c.trustedBridgeBots as TrustedBridgeBots).includes(String(c.ownerUserId))) throw Error("Native invitations require a distinct owner");
+	}
 	return c as ChatConfig;
+}
+export function assistantPolicyFingerprint(config: ChatConfig, token: string): string {
+	// Account policy must not discard pending questions or reset assistant watermarks.
+	const { trustedBridgeBots: _invitationPolicy, ...assistantConfig } = config;
+	return createHash("sha256").update("typescript-v1:" + JSON.stringify(assistantConfig) + token).digest("hex");
 }
 export function command(event: unknown, senders: Set<string>, floor: number, now: number): string | undefined {
 	try {
@@ -62,7 +74,7 @@ export class OwnerMatrix implements ChatMatrix {
 	async sendFile(room: string, txn: string, file: FileRef, signal?: AbortSignal): Promise<unknown> {
 		if (!this.filesDirectory) throw Error("Attachments are disabled");
 		const data = readStagedFile(this.filesDirectory, file);
-		const checked = await inspectArtifactBytes(file.filename, data);
+		const checked = await inspectFileBytes(file.filename, data);
 		if (checked.mimeType !== file.mimeType || checked.mediaType !== file.mediaType || checked.width !== file.width || checked.height !== file.height) throw Error("Attachment metadata changed");
 		const upload = object(await this.http.upload(file.filename, file.mimeType, data, signal));
 		if (typeof upload.content_uri !== "string" || upload.content_uri.length > 2048 || !/^mxc:\/\/[^\s/]+\/[^\s/?#]+$/.test(upload.content_uri)) throw Error("Invalid media upload acknowledgement");
@@ -83,6 +95,15 @@ export class OwnerMatrix implements ChatMatrix {
 		return this.http.request("PUT", `/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.room.message/${encodeURIComponent(txn)}`,
 			{ msgtype: "m.text", body: "Pi: " + text, "m.mentions": {} }, signal);
 	}
+}
+
+// STATE_DIRECTORY is declared by the trusted service environment. systemd may
+// expose its DynamicUser directory through an alias; validate the canonical
+// private target before either store opens. Journal constructors stay strict.
+export function serviceStateDirectory(directory: string): string {
+	const canonical = realpathSync(directory), info = lstatSync(canonical);
+	if (!info.isDirectory() || info.uid !== process.getuid!() || (info.mode & 0o077)) throw Error("Chat state directory must be private");
+	return canonical;
 }
 
 type Row = { id: string; room: string; created: number; phase: string; question: string; answer: string; files: string };
